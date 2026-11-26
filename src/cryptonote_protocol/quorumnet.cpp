@@ -659,6 +659,68 @@ namespace {
         qnet.core.set_service_node_votes_relayed(relayed_votes);
     }
 
+    // Relay checkpoint votes over quorumnet to the checkpoint quorum.  Mirrors
+    // relay_obligation_votes, but for checkpointing votes.  Only read-only shared-chain readers
+    // invoke this (via core::relay_service_node_votes); every other node relays checkpoint votes
+    // over p2p flood as before.  A recipient re-floods the vote into p2p (handle_checkpoint_vote)
+    // so the random obligations observers that record participation receive it.
+    void relay_checkpoint_votes(void* obj, const std::vector<service_nodes::quorum_vote_t>& votes) {
+        auto& qnet = QnetState::from(obj);
+
+        assert(qnet.core.service_node());
+
+        log::debug(logcat, "Starting relay of {} checkpoint votes", votes.size());
+        std::vector<service_nodes::quorum_vote_t> relayed_votes;
+        relayed_votes.reserve(votes.size());
+        for (auto& vote : votes) {
+            if (vote.type != quorum_type::checkpointing) {
+                log::error(
+                        logcat,
+                        "Internal logic error: quorumnet asked to relay a {} vote, but should only "
+                        "be called with checkpointing votes",
+                        vote.type);
+                continue;
+            }
+
+            auto quorum = qnet.core.service_node_list.get_quorum(vote.type, vote.block_height);
+            if (!quorum) {
+                log::warning(
+                        logcat,
+                        "Unable to relay checkpoint vote: no {} quorum available for height {}",
+                        vote.type,
+                        vote.block_height);
+                continue;
+            }
+
+            auto& quorum_voters = quorum->validators;
+            if (quorum_voters.size() < service_nodes::min_votes_for_quorum_type(vote.type)) {
+                log::warning(
+                        logcat,
+                        "Invalid checkpoint vote relay: {} quorum @ height {} does not have enough "
+                        "validators ({}) to reach the minimum required votes ({})",
+                        vote.type,
+                        vote.block_height,
+                        quorum_voters.size(),
+                        service_nodes::min_votes_for_quorum_type(vote.type));
+                continue;
+            }
+
+            peer_info pinfo{qnet, vote.type, quorum.get()};
+            if (!pinfo.my_position_count) {
+                log::warning(
+                        logcat,
+                        "Invalid checkpoint vote relay: vote to relay does not include this service "
+                        "node");
+                continue;
+            }
+
+            pinfo.relay_to_peers("quorum.vote_chk", serialize_vote(vote));
+            relayed_votes.push_back(vote);
+        }
+        log::debug(logcat, "Relayed {} checkpoint votes", relayed_votes.size());
+        qnet.core.set_service_node_votes_relayed(relayed_votes);
+    }
+
     void handle_obligation_vote(Message& m, QnetState& qnet) {
         log::debug(logcat, "Received a relayed obligation vote from {}", to_hex(m.conn.pubkey()));
 
@@ -695,6 +757,50 @@ namespace {
             log::warning(
                     logcat,
                     "Deserialization of vote from {} failed: {}",
+                    to_hex(m.conn.pubkey()),
+                    e.what());
+        }
+    }
+
+    void handle_checkpoint_vote(Message& m, QnetState& qnet) {
+        log::debug(logcat, "Received a relayed checkpoint vote from {}", to_hex(m.conn.pubkey()));
+
+        if (m.data.size() != 1) {
+            log::info(logcat, "Ignoring vote: expected 1 data part, not {}", m.data.size());
+            return;
+        }
+
+        try {
+            quorum_vote_t vote = deserialize_vote(m.data[0]);
+
+            if (vote.type != quorum_type::checkpointing) {
+                log::warning(
+                        logcat, "Received invalid non-checkpointing vote via quorumnet; ignoring");
+                return;
+            }
+            if (vote.block_height > qnet.core.blockchain.get_current_blockchain_height()) {
+                log::debug(logcat, "Ignoring vote: block height {} is too high", vote.block_height);
+                return;
+            }
+
+            cryptonote::vote_verification_context vvc{};
+            qnet.core.add_service_node_vote(vote, vvc);
+            if (vvc.m_verification_failed) {
+                log::warning(logcat, "Checkpoint vote verification failed; ignoring vote");
+                return;
+            }
+
+            // Bridge to p2p: a checkpoint vote only counts toward participation on the random
+            // obligations observers that received it into their vote pool, which is reached over
+            // p2p flood, not quorumnet.  The read-only reader that relayed it to us cannot reliably
+            // flood, so, having accepted and verified the vote, we re-inject it into p2p on its
+            // behalf.  Only on first add-to-pool, so normal p2p gossip dedup stops it looping.
+            if (vvc.m_added_to_pool)
+                qnet.core.reflood_checkpoint_vote(vote);
+        } catch (const std::exception& e) {
+            log::warning(
+                    logcat,
+                    "Deserialization of checkpoint vote from {} failed: {}",
                     to_hex(m.conn.pubkey()),
                     e.what());
         }
@@ -2094,6 +2200,7 @@ void init_core_callbacks() {
     cryptonote::quorumnet_init = setup_endpoints;
     cryptonote::quorumnet_delete = delete_qnetstate;
     cryptonote::quorumnet_relay_obligation_votes = relay_obligation_votes;
+    cryptonote::quorumnet_relay_checkpoint_votes = relay_checkpoint_votes;
     cryptonote::quorumnet_send_blink = send_blink;
     cryptonote::quorumnet_pulse_relay_message_to_quorum = pulse_relay_message_to_quorum;
 }
@@ -2120,6 +2227,11 @@ namespace {
                     // Receives an obligation vote
                     .add_command(
                             "vote_ob", [&qnet](Message& m) { handle_obligation_vote(m, qnet); })
+                    // Receives a checkpoint vote relayed over quorumnet (sent by read-only
+                    // shared-chain readers that cannot reliably flood over p2p); the recipient
+                    // re-floods it into p2p so the obligations observers receive it.
+                    .add_command(
+                            "vote_chk", [&qnet](Message& m) { handle_checkpoint_vote(m, qnet); })
                     // Receives blink tx signatures or rejections between quorum members (either
                     // original or forwarded).  These are propagated by the receiver if new
                     .add_command(
@@ -2181,6 +2293,7 @@ namespace {
         // post-hard-fork release): remove the aliases since no 7.1.x nodes will be left.
 
         omq.add_command_alias("vote_ob", "quorum.vote_ob");
+        omq.add_command_alias("vote_chk", "quorum.vote_chk");
         omq.add_command_alias("blink_sign", "quorum.blink_sign");
         omq.add_command_alias("timestamp", "quorum.timestamp");
         omq.add_command_alias("blink", "blink.submit");
