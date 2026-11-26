@@ -80,6 +80,11 @@ using quorumnet_delete_proc = void(void*& self);
 // Relays votes via quorumnet.
 using quorumnet_relay_obligation_votes_proc =
         void(void* self, const std::vector<service_nodes::quorum_vote_t>& votes);
+// Relays checkpoint votes via quorumnet (read-only shared-chain readers only; see
+// core::relay_service_node_votes).  A recipient re-floods them into p2p so the obligations
+// observers that record checkpoint participation receive them.
+using quorumnet_relay_checkpoint_votes_proc =
+        void(void* self, const std::vector<service_nodes::quorum_vote_t>& votes);
 // Sends a blink tx to the current blink quorum, returns a future that can be used to wait for the
 // result.
 using quorumnet_send_blink_proc =
@@ -97,6 +102,7 @@ extern quorumnet_new_proc* quorumnet_new;
 extern quorumnet_init_proc* quorumnet_init;
 extern quorumnet_delete_proc* quorumnet_delete;
 extern quorumnet_relay_obligation_votes_proc* quorumnet_relay_obligation_votes;
+extern quorumnet_relay_checkpoint_votes_proc* quorumnet_relay_checkpoint_votes;
 extern quorumnet_send_blink_proc* quorumnet_send_blink;
 
 extern quorumnet_pulse_relay_message_to_quorum_proc* quorumnet_pulse_relay_message_to_quorum;
@@ -701,6 +707,12 @@ class core final {
      * relay_service_node_votes() is called.
      */
     void set_service_node_votes_relayed(const std::vector<service_nodes::quorum_vote_t>& votes);
+
+    /// Re-injects a single checkpoint vote into the p2p flood.  Used as a bridge by the quorumnet
+    /// checkpoint-vote handler: a read-only reader relays its checkpoint vote to the checkpoint
+    /// quorum over quorumnet (reliable), and a well-connected recipient calls this to flood it into
+    /// p2p so the random obligations observers that record checkpoint participation receive it.
+    void reflood_checkpoint_vote(const service_nodes::quorum_vote_t& vote);
 
     bool has_block_weights(uint64_t height, uint64_t nblocks) const;
 
