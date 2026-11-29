@@ -352,6 +352,10 @@ quorumnet_relay_obligation_votes_proc* quorumnet_relay_obligation_votes =
         [](void*, const std::vector<service_nodes::quorum_vote_t>&) {
             need_core_init("quorumnet_relay_obligation_votes"sv);
         };
+quorumnet_relay_checkpoint_votes_proc* quorumnet_relay_checkpoint_votes =
+        [](void*, const std::vector<service_nodes::quorum_vote_t>&) {
+            need_core_init("quorumnet_relay_checkpoint_votes"sv);
+        };
 quorumnet_send_blink_proc* quorumnet_send_blink =
         [](core&, const std::string&) -> std::future<std::pair<blink_result, std::string>> {
     need_core_init("quorumnet_send_blink"sv);
@@ -2923,6 +2927,18 @@ bool core::relay_service_node_votes() {
     if (!quorum_votes.empty() && m_quorumnet_state && m_service_node)
         quorumnet_relay_obligation_votes(m_quorumnet_state, quorum_votes);
 
+    // A read-only shared-chain reader ingests no blocks over p2p, so it keeps only a thin set of
+    // p2p peers and frequently has no synchronized peer to flood a checkpoint vote to at relay
+    // time.  Its checkpoint votes then never reach the random obligations-quorum observers that
+    // record checkpoint participation, so it is decommissioned for Missed Checkpoints despite
+    // voting on time.  Readers additionally relay their checkpoint votes over quorumnet (the same
+    // robust transport their obligation votes already use); a recipient re-floods them into p2p so
+    // the observers receive them.  Gated on read-only so normal service nodes and the dedicated
+    // writer are byte-for-byte unchanged (they still relay checkpoints over p2p only, below).
+    if (!p2p_votes.empty() && m_quorumnet_state && m_service_node && blockchain.has_db() &&
+        blockchain.db().is_read_only())
+        quorumnet_relay_checkpoint_votes(m_quorumnet_state, p2p_votes);
+
     if (!p2p_votes.empty()) {
         NOTIFY_NEW_SERVICE_NODE_VOTE::request req{};
         req.votes = std::move(p2p_votes);
@@ -2934,6 +2950,13 @@ bool core::relay_service_node_votes() {
 }
 void core::set_service_node_votes_relayed(const std::vector<service_nodes::quorum_vote_t>& votes) {
     m_quorum_cop.set_votes_relayed(votes);
+}
+void core::reflood_checkpoint_vote(const service_nodes::quorum_vote_t& vote) {
+    NOTIFY_NEW_SERVICE_NODE_VOTE::request req{};
+    req.votes.push_back(vote);
+    cryptonote_connection_context fake_context{};
+    if (auto* protocol = get_protocol())
+        protocol->relay_service_node_votes(req, fake_context);
 }
 
 // Attempts to build a block_complete_entry containing the block and any referenced transactions in
