@@ -1087,9 +1087,9 @@ namespace {
                     cryptonote::parse_and_validate_tx_from_blob(bd, tx), false, "Invalid tx data");
             tx_hash = cryptonote::get_transaction_hash(tx);
             // if the hash was given, check it matches
-            auto tx_hash = entry.value("tx_hash", ""sv);
+            auto expected_tx_hash = entry.value("tx_hash", ""sv);
             CHECK_AND_ASSERT_MES(
-                    tx_hash.empty() || tools::hex_guts(tx_hash) == tx_hash,
+                    expected_tx_hash.empty() || expected_tx_hash == tools::hex_guts(tx_hash),
                     false,
                     "Response claims a different hash than the data yields");
             return true;
@@ -14971,7 +14971,7 @@ bool wallet2::check_reserve_proof(
             "Daemon RPC version is too old");
 
     THROW_WALLET_EXCEPTION_IF(
-            sig_str.starts_with(RESERVE_PROOF_MAGIC),
+            !sig_str.starts_with(RESERVE_PROOF_MAGIC),
             error::wallet_internal_error,
             "Signature header check error");
     sig_str.remove_prefix(RESERVE_PROOF_MAGIC.size());
@@ -15012,7 +15012,7 @@ bool wallet2::check_reserve_proof(
     crypto::cn_fast_hash(prefix_data.data(), prefix_data.size(), prefix_hash);
 
     // fetch txes from daemon
-    nlohmann::json get_transactions_params{{"tx_hashes", std::move(txids_hex)}};
+    nlohmann::json get_transactions_params{{"tx_hashes", std::move(txids_hex)}, {"split", true}};
     auto gettx_res = m_http_client.json_rpc("get_transactions", get_transactions_params);
 
     // check spent status
@@ -15031,7 +15031,7 @@ bool wallet2::check_reserve_proof(
     for (size_t i = 0; i < proofs.size(); ++i) {
         const reserve_proof_entry& proof = proofs[i];
         THROW_WALLET_EXCEPTION_IF(
-                gettx_res["txs"][i]["in_pool"], error::wallet_internal_error, "Tx is unconfirmed");
+                gettx_res["txs"][i].value("in_pool", false), error::wallet_internal_error, "Tx is unconfirmed");
 
         cryptonote::transaction tx;
         crypto::hash tx_hash;
@@ -15152,7 +15152,7 @@ bool wallet2::check_reserve_proof(
             amount = rct::h2d(ecdh_info.amount);
         }
         total += amount;
-        if (kispent_res["spent_status"][i])
+        if (kispent_res["spent_status"][i].get<int>() != 0)
             spent += amount;
     }
 
