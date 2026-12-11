@@ -66,6 +66,24 @@ void clear_reclaim_request(const fs::path& chain_dir);
 // True if the request is still fresh (recent timestamp) and its pid is alive.
 bool reclaim_request_live(const reclaim_request& req);
 
+// ---- writer-side auto-heal sidecars (issue #62, phase P1) -------------------------------------
+// A monotonic SN-state epoch, written by the writer next to the chain (file "sn_state.epoch", a
+// single decimal integer) and bumped after a validated heal. A reader reloads its SN-state blob
+// whenever it observes a strictly-higher epoch than the one it last loaded.
+void write_sn_state_epoch(const fs::path& chain_dir, uint64_t epoch);
+std::optional<uint64_t> read_sn_state_epoch(const fs::path& chain_dir);
+
+// A diverged-reader marker (file "sn-state-diverged.marker", "XDV1 <height> <epoch>"). A read-only
+// reader that latches an SN-state divergence drops this so the writer, which polls the shared dir,
+// can run its own self-verify at that height and pick the heal branch.
+struct diverged_marker {
+    uint64_t height = 0;        // committed height at which the reader's derived quorum diverged
+    uint64_t reader_epoch = 0;  // SN-state epoch the reader had loaded when it diverged
+};
+void write_diverged_marker(const fs::path& chain_dir, const diverged_marker& m);
+std::optional<diverged_marker> read_diverged_marker(const fs::path& chain_dir);
+void clear_diverged_marker(const fs::path& chain_dir);
+
 // Writer-side exclusive lock on a host-local lock file, taken with a non-blocking fcntl write lock
 // (the same primitive tools::file_locker uses). The kernel drops the lock on process death, so clean
 // exit and crash both free it immediately. The same file holds the lease record. The lock fd is kept

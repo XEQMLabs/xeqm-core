@@ -574,6 +574,18 @@ class service_node_list {
         return m_sn_state_diverged_height.load(std::memory_order_relaxed);
     }
 
+    // Writer-side auto-heal (issue #62 P1). Clear the diverged latch (used after a reader reloads a
+    // strictly-newer SN-state epoch: the fresh blob supersedes the diverged in-memory state).
+    void clear_sn_state_diverged();
+    // Reload SN-state from the persisted blob (reset(false)+load) and clear the diverged latch. A
+    // reader calls this when the writer bumped the SN-state epoch after a validated heal.
+    bool reload_from_blob();
+    // Writer-side self-verify: re-derive THIS node's Pulse quorum for `height` and check it against
+    // the committed block's on-chain Pulse signatures (same check the reader anchor runs). True iff
+    // it verifies, i.e. this node's SN-state is consensus-correct at `height`; true also when no
+    // cached quorum/block is available (cannot disprove). const: never mutates the latch.
+    bool writer_self_verify_height(uint64_t height) const;
+
     void blockchain_detached(uint64_t height);
     void init();
     void validate_miner_tx(const cryptonote::miner_tx_info& info) const;
