@@ -1426,6 +1426,20 @@ bool core::try_promote() {
 #ifdef _WIN32
     return true;  // the shared per-host chain is a Linux-fleet feature
 #else
+    // A reader whose locally-derived Pulse quorum has diverged from on-chain consensus (poisoned
+    // SN-state blob) must never become the writer: promoting would persist its diverged SN-state as
+    // the host-authoritative blob and poison every other reader on the host via the normal
+    // reader-load path. Stay a read-only reader and keep the divergence loud in the logs until the
+    // SN-state is rebuilt clean from the chain.
+    if (service_node_list.sn_state_diverged()) {
+        log::warning(
+                globallogcat,
+                "Shared per-host chain: NOT promoting to writer because this reader's SN-state has "
+                "diverged from consensus (first detected at height {}); a diverged reader must not "
+                "become the writer.",
+                service_node_list.sn_state_diverged_height());
+        return true;
+    }
     // Do not steal the lock while a returning designated writer is reclaiming leadership from a
     // promoted writer: the freed lock must go to the designated writer, not to another reader
     // promoting. The request goes stale within seconds if that writer dies mid-handoff, so normal

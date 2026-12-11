@@ -30,6 +30,7 @@
 
 #include <chrono>
 #include <concepts>
+#include <atomic>
 #include <iterator>
 #include <limits>
 #include <memory>
@@ -562,6 +563,17 @@ class service_node_list {
     // strict height order from m_state.height + 1.
     void process_block_readonly(
             const cryptonote::block& block, const std::vector<cryptonote::transaction>& txs);
+
+    // Shared per-host chain reader consensus anchor. True once process_block_readonly() has
+    // detected that this reader's locally-derived Pulse quorum disagrees with a committed block's
+    // on-chain Pulse signatures (a poisoned / divergent pulse_sorter). A diverged reader keeps
+    // running and serving RPC but must not be trusted to drive Pulse and must never promote to
+    // writer (which would persist and spread its poisoned SN-state blob). Lock-free read.
+    bool sn_state_diverged() const { return m_sn_state_diverged.load(std::memory_order_relaxed); }
+    uint64_t sn_state_diverged_height() const {
+        return m_sn_state_diverged_height.load(std::memory_order_relaxed);
+    }
+
     void blockchain_detached(uint64_t height);
     void init();
     void validate_miner_tx(const cryptonote::miner_tx_info& info) const;
@@ -1406,6 +1418,15 @@ class service_node_list {
     void reset(bool delete_db_entry = false);
     bool load(uint64_t current_height);
     void rebuild_key_image_cache();  // call whenever m_state changes, under m_sn_mutex
+
+    // Shared per-host chain reader consensus anchor (see sn_state_diverged()). Re-runs the writer's
+    // Pulse-quorum signature check for a just-processed committed pulse block against the quorum
+    // this reader derived for that height; on mismatch latches m_sn_state_diverged. Call under
+    // m_sn_mutex after process_block() in the read-only path, only for a block at the chain tip
+    // (so the derived quorum is guaranteed still cached).
+    void verify_pulse_quorum_against_chain(const cryptonote::block& block);
+    std::atomic<bool> m_sn_state_diverged{false};
+    std::atomic<uint64_t> m_sn_state_diverged_height{0};
 
     mutable std::recursive_mutex m_sn_mutex;
     const service_node_keys* m_service_node_keys;

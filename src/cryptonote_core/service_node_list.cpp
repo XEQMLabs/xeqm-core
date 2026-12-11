@@ -3383,6 +3383,77 @@ void service_node_list::process_block_readonly(
     }
     process_block(block, txs);
     rebuild_key_image_cache();
+
+    // Consensus anchor for the read-only shared-chain reader. The writer's block_add() runs
+    // verify_block(), which cross-checks the committed block's Pulse signatures against the
+    // locally-derived quorum; the reader skips verify_block (the block is already committed and
+    // valid in the shared DB) and so would otherwise never notice that its own derived Pulse
+    // quorum has diverged from consensus. A divergent pulse_sorter silently mis-predicts Pulse
+    // membership round after round (no-show -> Missed Pulse -> decommission) and can spread to the
+    // whole host if this reader is ever promoted to writer. Verify only the chain-tip block (the
+    // one this reader just caught up to), matching block_add()'s newest-block guard so the derived
+    // quorum for this height is guaranteed still cached.
+    if (block.has_pulse() && block.major_version >= hf::hf16_pulse &&
+        blockchain.get_current_blockchain_height() == block.get_height() + 1)
+        verify_pulse_quorum_against_chain(block);
+}
+
+void service_node_list::verify_pulse_quorum_against_chain(const cryptonote::block& block) {
+    // Caller holds m_sn_mutex and has already run process_block() for this block, so the pulse
+    // quorum this reader derived for block.get_height() is now in the quorum store.
+    if (m_sn_state_diverged.load(std::memory_order_relaxed))
+        return;  // already latched; keep the first divergence height and stay quiet
+
+    const uint64_t height = block.get_height();
+    std::shared_ptr<const quorum> pulse_quorum =
+            get_quorum(quorum_type::pulse, height, false /*include_old*/, nullptr);
+
+    if (!pulse_quorum)
+        // We only cache quorums for recent heights; without one we cannot check, and a missing
+        // quorum is not itself proof of divergence (a transient reorg/boundary could produce it).
+        // Do not latch on it; the real failure mode produces a WRONG quorum, which the signature
+        // check below catches on this or the next tip block.
+        return;
+
+    bool diverged = false;
+    const char* why = nullptr;
+    if (!service_nodes::verify_quorum_signatures(
+                       *pulse_quorum,
+                       quorum_type::pulse,
+                       block.major_version,
+                       height,
+                       cryptonote::get_block_hash(block),
+                       block.signatures,
+                       &block)) {
+        diverged = true;
+        why = "committed Pulse signatures do not verify against the locally-derived quorum";
+    }
+
+    if (!diverged)
+        return;
+
+    m_sn_state_diverged_height.store(height, std::memory_order_relaxed);
+    m_sn_state_diverged.store(true, std::memory_order_relaxed);
+
+    std::string derived;
+    for (size_t i = 0; i < pulse_quorum->validators.size(); i++) {
+        if (i)
+            derived += ',';
+        derived += fmt::format("{}", pulse_quorum->validators[i]);
+    }
+    log::critical(
+            globallogcat,
+            "Shared per-host chain reader SN-STATE DIVERGED FROM CONSENSUS at height {} round {}: "
+            "{}. Committed validator_bitset={:#06x}, locally-derived validators=[{}]. This reader's "
+            "pulse_sorter no longer reproduces the on-chain Pulse quorum (poisoned / divergent "
+            "SN-state blob); it keeps running and serving RPC but will not be trusted to drive "
+            "Pulse and will refuse promotion to writer until its SN-state is rebuilt clean from the "
+            "chain.",
+            height,
+            static_cast<int>(block.pulse.round),
+            why,
+            block.pulse.validator_bitset,
+            derived);
 }
 
 static boost::random::mt19937_64 quorum_rng(
