@@ -308,6 +308,97 @@ bool reclaim_request_live(const reclaim_request& req) {
     return true;
 }
 
+// ---- writer-side auto-heal sidecars (P1) ------------------------------------------------------
+// Small marker files next to the chain, separate from writer.lock (so they never perturb the fcntl
+// lock). Same atomic temp-file+rename write as the reclaim request, so a reader never sees a torn
+// record. Cross-platform.
+
+namespace {
+    constexpr const char* EPOCH_FILE = "sn_state.epoch";
+    constexpr const char* MARKER_FILE = "sn-state-diverged.marker";
+    constexpr std::string_view MARKER_MAGIC = "XDV1";
+
+    void atomic_write(const fs::path& final_path, const char* buf, size_t n) {
+        auto tmp_path = final_path;
+        tmp_path += ".tmp";
+        if (FILE* f = ::fopen(tmp_path.string().c_str(), "wb")) {
+            bool ok = std::fwrite(buf, 1, n, f) == n;
+            std::fclose(f);
+            std::error_code ec;
+            if (ok)
+                fs::rename(tmp_path, final_path, ec);
+            if (!ok || ec)
+                fs::remove(tmp_path, ec);
+        } else {
+            oxen::log::warning(
+                    logcat, "shared-chain auto-heal: cannot write {}: {}", tmp_path, std::strerror(errno));
+        }
+    }
+}  // namespace
+
+void write_sn_state_epoch(const fs::path& chain_dir, uint64_t epoch) {
+    std::array<char, 32> buf{};
+    int n = std::snprintf(buf.data(), buf.size(), "%" PRIu64 "\n", epoch);
+    if (n <= 0)
+        return;
+    atomic_write(chain_dir / EPOCH_FILE, buf.data(), static_cast<size_t>(n));
+}
+
+std::optional<uint64_t> read_sn_state_epoch(const fs::path& chain_dir) {
+    FILE* f = ::fopen((chain_dir / EPOCH_FILE).string().c_str(), "rb");
+    if (!f)
+        return std::nullopt;
+    std::array<char, 32> buf{};
+    size_t n = std::fread(buf.data(), 1, buf.size() - 1, f);
+    std::fclose(f);
+    if (n == 0)
+        return std::nullopt;
+    buf[n] = '\0';
+    uint64_t epoch = 0;
+    if (std::sscanf(buf.data(), "%" SCNu64, &epoch) != 1)
+        return std::nullopt;
+    return epoch;
+}
+
+void write_diverged_marker(const fs::path& chain_dir, const diverged_marker& m) {
+    std::array<char, 64> buf{};
+    int n = std::snprintf(
+            buf.data(),
+            buf.size(),
+            "%.*s %" PRIu64 " %" PRIu64 "\n",
+            static_cast<int>(MARKER_MAGIC.size()),
+            MARKER_MAGIC.data(),
+            m.height,
+            m.reader_epoch);
+    if (n <= 0)
+        return;
+    atomic_write(chain_dir / MARKER_FILE, buf.data(), static_cast<size_t>(n));
+}
+
+std::optional<diverged_marker> read_diverged_marker(const fs::path& chain_dir) {
+    FILE* f = ::fopen((chain_dir / MARKER_FILE).string().c_str(), "rb");
+    if (!f)
+        return std::nullopt;
+    std::array<char, 64> buf{};
+    size_t n = std::fread(buf.data(), 1, buf.size() - 1, f);
+    std::fclose(f);
+    if (n == 0)
+        return std::nullopt;
+    buf[n] = '\0';
+    char magic[8] = {};
+    diverged_marker m{};
+    if (std::sscanf(buf.data(), "%7s %" SCNu64 " %" SCNu64, magic, &m.height, &m.reader_epoch) != 3)
+        return std::nullopt;
+    if (MARKER_MAGIC != magic)
+        return std::nullopt;
+    return m;
+}
+
+void clear_diverged_marker(const fs::path& chain_dir) {
+    std::error_code ec;
+    fs::remove(chain_dir / MARKER_FILE, ec);
+}
+
 // ---- fence_watchdog ---------------------------------------------------------------------------
 
 fence_watchdog::fence_watchdog(

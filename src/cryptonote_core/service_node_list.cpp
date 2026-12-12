@@ -3456,6 +3456,54 @@ void service_node_list::verify_pulse_quorum_against_chain(const cryptonote::bloc
             derived);
 }
 
+void service_node_list::clear_sn_state_diverged() {
+    std::lock_guard lock(m_sn_mutex);
+    m_sn_state_diverged.store(false, std::memory_order_relaxed);
+    m_sn_state_diverged_height.store(0, std::memory_order_relaxed);
+}
+
+bool service_node_list::reload_from_blob() {
+    std::lock_guard lock(m_sn_mutex);
+    // load() begins with reset(false) and reloads the persisted SN-state blob from the chain DB.
+    const bool ok = load(blockchain.get_current_blockchain_height());
+    // Optimistic un-latch: the writer only bumps the SN-state epoch after a validated heal, so a
+    // strictly-newer-epoch blob is trusted. Clear the latch; the per-block anchor re-latches on the
+    // next tip block if (contrary to expectation) the fresh blob still diverges.
+    m_sn_state_diverged.store(false, std::memory_order_relaxed);
+    m_sn_state_diverged_height.store(0, std::memory_order_relaxed);
+    log::info(
+            logcat,
+            "Shared per-host chain reader reloaded SN-state from blob (loaded={}); diverged latch "
+            "cleared",
+            ok);
+    return ok;
+}
+
+bool service_node_list::writer_self_verify_height(uint64_t height) const {
+    std::lock_guard lock(m_sn_mutex);
+    std::shared_ptr<const quorum> pulse_quorum =
+            get_quorum(quorum_type::pulse, height, false /*include_old*/, nullptr);
+    if (!pulse_quorum)
+        return true;  // no cached quorum for this height: cannot disprove, treat as OK
+    cryptonote::block block;
+    try {
+        block = blockchain.db().get_block_from_height(height);
+    } catch (const std::exception& e) {
+        log::warning(logcat, "writer self-verify: cannot load block {}: {}", height, e.what());
+        return true;  // cannot fetch the committed block: cannot disprove
+    }
+    if (!block.has_pulse())
+        return true;  // non-pulse block carries no Pulse signatures to check against
+    return service_nodes::verify_quorum_signatures(
+            *pulse_quorum,
+            quorum_type::pulse,
+            block.major_version,
+            height,
+            cryptonote::get_block_hash(block),
+            block.signatures,
+            &block);
+}
+
 static boost::random::mt19937_64 quorum_rng(
         hf hf_version, crypto::hash const& hash, quorum_type type) {
     ZoneScoped;
