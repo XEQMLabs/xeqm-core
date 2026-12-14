@@ -2235,7 +2235,14 @@ namespace {
                     // Receives blink tx signatures or rejections between quorum members (either
                     // original or forwarded).  These are propagated by the receiver if new
                     .add_command(
-                            "blink_sign", [&qnet](Message& m) { handle_blink_signature(m, qnet); })
+                            "blink_sign", [&qnet](Message& m) { handle_blink_signature(m, qnet); });
+
+            // qnet_ping.*: the reachability/liveness ping, isolated into its own category with its
+            // own reserved worker threads so the trivial timestamp reply is never starved behind
+            // the DB-bound quorum handlers (vote_ob/blink_sign can block in sqlite3_step under
+            // shared-chain WAL contention).  That starvation was causing reason-16
+            // (timestamp_response_unreachable) decommissions on dense shared-chain readers.
+            omq.add_category("qnet_ping", sn_to_sn, 2 /*reserved threads*/)
                     // Receives a request for the timestamp
                     .add_request_command("timestamp", [](Message& m) { handle_timestamp(m); });
 
@@ -2295,7 +2302,11 @@ namespace {
         omq.add_command_alias("vote_ob", "quorum.vote_ob");
         omq.add_command_alias("vote_chk", "quorum.vote_chk");
         omq.add_command_alias("blink_sign", "quorum.blink_sign");
-        omq.add_command_alias("timestamp", "quorum.timestamp");
+        // timestamp now lives in its own qnet_ping category; keep both the short alias and the
+        // historical full name resolving to it so mixed-fleet peers (stock nodes still send
+        // "quorum.timestamp") continue to reach the handler.
+        omq.add_command_alias("timestamp", "qnet_ping.timestamp");
+        omq.add_command_alias("quorum.timestamp", "qnet_ping.timestamp");
         omq.add_command_alias("blink", "blink.submit");
         omq.add_command_alias("bl_nostart", "bl.nostart");
         omq.add_command_alias("bl_bad", "bl.bad");
