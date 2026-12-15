@@ -1485,6 +1485,29 @@ bool core::writer_sn_state_self_audit() {
     // divergence (Branch B).
     if (auto marker = shared_chain::read_diverged_marker(chain_dir)) {
         const uint64_t H = marker->height;
+        // Stale-marker guard (heal/reload race). The reader stamps the marker with the SN-state
+        // epoch it had loaded when it diverged. If that is older than the writer's current epoch,
+        // the writer has already healed past it and the reader simply has not polled the bumped
+        // epoch yet (its epoch poll is throttled, but its re-drop is not, so a still-latched reader
+        // can re-drop a marker carrying the pre-heal epoch before it reloads). Such a marker is
+        // stale by construction: the reader reloads the clean blob on its next poll and the
+        // divergence clears with no writer action. Consume it quietly and do NOT classify it as
+        // Branch A/B, which would mistake an already-healed reader for a poisoned blob or a
+        // deterministic serialise bug and recommend a disruptive P0 rebuild. A genuine persistent
+        // divergence re-drops a marker stamped with the CURRENT epoch (reader reloaded, then
+        // re-latched on the next tip block), which is not stale and falls through to self-verify.
+        if (marker->reader_epoch < m_sn_state_epoch) {
+            log::debug(
+                    globallogcat,
+                    "Shared per-host chain: ignoring a stale diverged-marker at height {} (reader "
+                    "epoch {} < writer epoch {}); the reader diverged before the last heal and has "
+                    "not yet reloaded. Consuming it, no action needed.",
+                    H,
+                    marker->reader_epoch,
+                    m_sn_state_epoch);
+            shared_chain::clear_diverged_marker(chain_dir);
+            return true;
+        }
         const bool writer_ok = service_node_list.writer_self_verify_height(H);
         if (!writer_ok) {
             // Branch A: the writer's own derived quorum also fails to verify the committed block, so
