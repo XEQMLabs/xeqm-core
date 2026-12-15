@@ -707,10 +707,15 @@ namespace {
 
             peer_info pinfo{qnet, vote.type, quorum.get()};
             if (!pinfo.my_position_count) {
-                log::warning(
+                // Expected for a read-only shared-chain reader: it batches checkpoint votes for
+                // quorums it is not a validator in and simply does not relay those. A normal skip,
+                // not an error, so keep it at debug to avoid flooding reader logs every relay pass.
+                log::debug(
                         logcat,
-                        "Invalid checkpoint vote relay: vote to relay does not include this service "
-                        "node");
+                        "Not relaying checkpoint vote: this node is not a validator in the {} quorum "
+                        "@ height {}",
+                        vote.type,
+                        vote.block_height);
                 continue;
             }
 

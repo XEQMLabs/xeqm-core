@@ -3806,22 +3806,16 @@ Use "help <command>" to see a command's documentation.
             std::_Exit(72);
         }
 
-        // Writer-side auto-heal (P1), reader half. If this reader has latched an SN-state divergence,
-        // drop a marker (once) naming the height so the writer can self-verify and decide the heal
-        // branch. Separately, poll the SN-state epoch sidecar: when the writer bumps it after a
-        // validated heal, reload the clean blob and re-arm the marker latch.
-        if (service_node_list.sn_state_diverged() && !m_sn_diverged_marker_written) {
-            shared_chain::write_diverged_marker(
-                    m_writer_lock_path.parent_path(),
-                    {service_node_list.sn_state_diverged_height(), m_loaded_sn_state_epoch});
-            m_sn_diverged_marker_written = true;
-            log::warning(
-                    globallogcat,
-                    "Shared per-host chain reader dropped an SN-state diverged marker at height {} "
-                    "(epoch {}) for the writer to self-verify.",
-                    service_node_list.sn_state_diverged_height(),
-                    m_loaded_sn_state_epoch);
-        }
+        // Writer-side auto-heal (P1), reader half. First poll the SN-state epoch sidecar: when the
+        // writer bumps it after a validated Branch B heal, reload the clean blob so our divergence
+        // clears. Then, if we are (still) diverged, (re-)drop a marker naming the height so the writer
+        // can self-verify and decide the heal branch.
+        //
+        // Re-arm on marker absence, not a one-shot latch: the writer consumes (deletes) the marker on
+        // every path it handles, including the Branch A (poison) and rate-limited paths that do NOT
+        // bump the epoch. A reader that latched a single drop would then never re-signal a fresh
+        // divergence and would stay stuck until a daemon restart. A short throttle keeps a poisoned
+        // (Branch A) host from write/clear thrashing on every idle tick.
         m_sn_epoch_poll_interval.do_call([this] {
             auto e = shared_chain::read_sn_state_epoch(m_writer_lock_path.parent_path());
             if (e && *e > m_loaded_sn_state_epoch) {
@@ -3832,10 +3826,31 @@ Use "help <command>" to see a command's documentation.
                         *e);
                 service_node_list.reload_from_blob();
                 m_loaded_sn_state_epoch = *e;
-                m_sn_diverged_marker_written = false;
             }
             return true;
         });
+        if (service_node_list.sn_state_diverged()) {
+            static constexpr auto SN_DIVERGED_MARKER_MIN_REDROP_INTERVAL = 30s;
+            const auto chain_dir = m_writer_lock_path.parent_path();
+            const auto now = std::chrono::steady_clock::now();
+            const bool marker_pending =
+                    shared_chain::read_diverged_marker(chain_dir).has_value();
+            const bool throttle_elapsed =
+                    m_last_diverged_marker_drop.time_since_epoch().count() == 0 ||
+                    now - m_last_diverged_marker_drop >= SN_DIVERGED_MARKER_MIN_REDROP_INTERVAL;
+            if (!marker_pending && throttle_elapsed) {
+                shared_chain::write_diverged_marker(
+                        chain_dir,
+                        {service_node_list.sn_state_diverged_height(), m_loaded_sn_state_epoch});
+                m_last_diverged_marker_drop = now;
+                log::warning(
+                        globallogcat,
+                        "Shared per-host chain reader dropped an SN-state diverged marker at height "
+                        "{} (epoch {}) for the writer to self-verify.",
+                        service_node_list.sn_state_diverged_height(),
+                        m_loaded_sn_state_epoch);
+            }
+        }
 
         // Drive the quorum cop over the reader's newly committed blocks so it generates this node's
         // checkpoint and obligation votes. A reader never runs the block_add hook that drives the cop

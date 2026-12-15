@@ -1092,11 +1092,15 @@ class core final {
     // Writer-side auto-heal (issue #62 P1). The SN-state epoch sidecar (file "sn_state.epoch" in the
     // chain dir) is a monotonic counter the writer bumps after a validated heal; a reader reloads its
     // blob when it sees a strictly-higher epoch than the one it loaded. m_loaded = epoch our current
-    // in-memory state corresponds to; m_sn_state_epoch = the writer's counter. m_sn_diverged_marker_
-    // written latches the one-shot marker drop so a diverged reader writes it once per divergence.
+    // in-memory state corresponds to; m_sn_state_epoch = the writer's counter.
     uint64_t m_loaded_sn_state_epoch{0};
     uint64_t m_sn_state_epoch{0};
-    bool m_sn_diverged_marker_written{false};
+    // Steady-clock time of this reader's last diverged-marker drop; zero = never. The reader re-arms
+    // on marker absence (the writer deletes the marker on every path, including the Branch A and
+    // rate-limited paths that do not bump the epoch), throttled by this stamp so a poisoned host does
+    // not thrash. Replaces the old one-shot m_sn_diverged_marker_written latch, which could leave a
+    // reader that re-diverged within the heal window stuck until a daemon restart.
+    std::chrono::steady_clock::time_point m_last_diverged_marker_drop{};
     // Steady-clock time of the last Branch B heal (re-serialise + epoch bump); zero = never. Used to
     // rate-limit Branch B so a re-serialised blob that still diverges on reload trips the design
     // section-8 diagnostic instead of re-healing every self-verify tick.
