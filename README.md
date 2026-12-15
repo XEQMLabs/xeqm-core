@@ -43,7 +43,7 @@ The three binaries shipped in every release are:
 The fastest way to run a full node is the published Docker image, pushed to GitHub Container Registry on every release. Pin the release tag you intend to run; `latest` also tracks the current release.
 
 ```bash
-docker pull ghcr.io/xeqmlabs/xeqm-node:v1.1.4
+docker pull ghcr.io/xeqmlabs/xeqm-node:v1.1.5
 ```
 
 A minimal `docker-compose.yml` for a non-service-node full node:
@@ -51,7 +51,7 @@ A minimal `docker-compose.yml` for a non-service-node full node:
 ```yaml
 services:
   xeqm:
-    image: ghcr.io/xeqmlabs/xeqm-node:v1.1.4
+    image: ghcr.io/xeqmlabs/xeqm-node:v1.1.5
     container_name: xeqm
     restart: unless-stopped
     ports:
@@ -116,7 +116,7 @@ sudo apt update && sudo apt install -y \
   libreadline-dev libhidapi-dev libusb-1.0-0-dev \
   libpgm-dev libsystemd-dev
 
-git clone --recursive --branch core-v1.1.4 https://github.com/XEQMLabs/xeqm-core.git
+git clone --recursive --branch core-v1.1.5 https://github.com/XEQMLabs/xeqm-core.git
 cd xeqm-core
 
 mkdir build && cd build
@@ -135,7 +135,7 @@ sudo apt update && sudo apt install -y \
   libboost-all-dev libgmp-dev libzstd-dev libreadline-dev libhidapi-dev \
   libusb-1.0-0-dev libpgm-dev libsystemd-dev libunbound-dev
 
-git clone --recursive --branch core-v1.1.4 https://github.com/XEQMLabs/xeqm-core.git
+git clone --recursive --branch core-v1.1.5 https://github.com/XEQMLabs/xeqm-core.git
 cd xeqm-core
 
 mkdir build && cd build

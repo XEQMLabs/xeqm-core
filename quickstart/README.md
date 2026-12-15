@@ -12,7 +12,7 @@ Run a XEQM node with Docker, or spin up a local test network for development.
 ### Pull the image
 
 ```bash
-docker pull ghcr.io/xeqmlabs/xeqm-node:v1.1.4
+docker pull ghcr.io/xeqmlabs/xeqm-node:v1.1.5
 ```
 
 ### Launch
