@@ -352,6 +352,10 @@ quorumnet_relay_obligation_votes_proc* quorumnet_relay_obligation_votes =
         [](void*, const std::vector<service_nodes::quorum_vote_t>&) {
             need_core_init("quorumnet_relay_obligation_votes"sv);
         };
+quorumnet_relay_checkpoint_votes_proc* quorumnet_relay_checkpoint_votes =
+        [](void*, const std::vector<service_nodes::quorum_vote_t>&) {
+            need_core_init("quorumnet_relay_checkpoint_votes"sv);
+        };
 quorumnet_send_blink_proc* quorumnet_send_blink =
         [](core&, const std::string&) -> std::future<std::pair<blink_result, std::string>> {
     need_core_init("quorumnet_send_blink"sv);
@@ -803,6 +807,13 @@ bool core::init(
     // folder may not exist yet on a fresh start, and the lock is taken before the chain DB (which
     // would otherwise create it), so make sure it exists first.
     m_writer_lock_path = chain_folder / "writer.lock";
+    // Writer-side auto-heal (P1): seed the SN-state epoch from the sidecar next to the chain, so a
+    // reader does not spuriously reload at startup (its freshly-loaded blob matches this epoch) and
+    // the writer continues its counter across restarts. Absent sidecar -> 0.
+    if (auto e = shared_chain::read_sn_state_epoch(chain_folder)) {
+        m_loaded_sn_state_epoch = *e;
+        m_sn_state_epoch = *e;
+    }
     if (m_shared_chain_writer) {
         if (std::error_code ec; !fs::is_directory(chain_folder, ec) &&
                                 !fs::create_directories(chain_folder, ec) && ec) {
@@ -1463,10 +1474,132 @@ bool core::reclaim_writer_lock_from_promoted(
 #endif
 }
 
+bool core::writer_sn_state_self_audit() {
+    if (!m_shared_chain_writer)
+        return true;
+    const auto chain_dir = m_writer_lock_path.parent_path();
+
+    // A diverged reader on this host drops a marker naming the height at which ITS derived Pulse
+    // quorum disagreed with the committed block. Re-run the same check from the WRITER's own state:
+    // this is the only place that can tell shared-blob poison (Branch A) from a reader-local load
+    // divergence (Branch B).
+    if (auto marker = shared_chain::read_diverged_marker(chain_dir)) {
+        const uint64_t H = marker->height;
+        // Stale-marker guard (heal/reload race). The reader stamps the marker with the SN-state
+        // epoch it had loaded when it diverged. If that is older than the writer's current epoch,
+        // the writer has already healed past it and the reader simply has not polled the bumped
+        // epoch yet (its epoch poll is throttled, but its re-drop is not, so a still-latched reader
+        // can re-drop a marker carrying the pre-heal epoch before it reloads). Such a marker is
+        // stale by construction: the reader reloads the clean blob on its next poll and the
+        // divergence clears with no writer action. Consume it quietly and do NOT classify it as
+        // Branch A/B, which would mistake an already-healed reader for a poisoned blob or a
+        // deterministic serialise bug and recommend a disruptive P0 rebuild. A genuine persistent
+        // divergence re-drops a marker stamped with the CURRENT epoch (reader reloaded, then
+        // re-latched on the next tip block), which is not stale and falls through to self-verify.
+        if (marker->reader_epoch < m_sn_state_epoch) {
+            log::debug(
+                    globallogcat,
+                    "Shared per-host chain: ignoring a stale diverged-marker at height {} (reader "
+                    "epoch {} < writer epoch {}); the reader diverged before the last heal and has "
+                    "not yet reloaded. Consuming it, no action needed.",
+                    H,
+                    marker->reader_epoch,
+                    m_sn_state_epoch);
+            shared_chain::clear_diverged_marker(chain_dir);
+            return true;
+        }
+        const bool writer_ok = service_node_list.writer_self_verify_height(H);
+        if (!writer_ok) {
+            // Branch A: the writer's own derived quorum also fails to verify the committed block, so
+            // the persisted shared blob is poisoned. P1 does not rebuild (that is P0/P2); surface it
+            // loudly and do NOT bump the epoch (a reload would only reload the same poison).
+            log::critical(
+                    globallogcat,
+                    "Shared per-host chain WRITER SN-state also diverges at height {}: the persisted "
+                    "shared blob is poisoned (Branch A). Auto-heal P1 does not rebuild; run the P0 "
+                    "rebuild (sharedchain-autoheal-p0.sh). NOT bumping the SN-state epoch.",
+                    H);
+            shared_chain::clear_diverged_marker(chain_dir);  // consume; a fresh divergence re-drops it
+            return true;
+        }
+        // Branch B: the writer's live state is consensus-correct at H, so only the reader's loaded
+        // blob was wrong (a serialize/deserialize round-trip divergence). Re-serialise a fresh blob
+        // from the known-good live state and bump the epoch so diverged readers reload it.
+        // Rate-limit the heal. A real Branch B (transient load/deserialise divergence on one reader)
+        // heals once and the reloaded blob verifies, so this throttle never bites it. But if the
+        // re-serialised blob ITSELF still diverges on reload, the reader re-latches, re-marks, and we
+        // would re-heal every self-verify tick forever. A heal that re-triggers inside the window is
+        // therefore the design-section-8 signature of a deterministic serialise/deserialise bug, not
+        // transient corruption; log it loudly and stop re-serialising (a reload cannot fix it anyway).
+        using namespace std::chrono_literals;
+        static constexpr auto SN_BRANCH_B_MIN_HEAL_INTERVAL = 5min;
+        const auto now = std::chrono::steady_clock::now();
+        if (m_last_branch_b_heal.time_since_epoch().count() != 0 &&
+            now - m_last_branch_b_heal < SN_BRANCH_B_MIN_HEAL_INTERVAL) {
+            log::critical(
+                    globallogcat,
+                    "Shared per-host chain auto-heal Branch B re-triggered at height {} within {}s of "
+                    "the previous heal: the re-serialised SN-state blob still diverges on reader "
+                    "reload. That is a deterministic SN-state serialise/deserialise bug (design "
+                    "section 8), not transient load corruption, and re-serialising again cannot fix "
+                    "it. NOT re-serialising (would loop); run the P0 rebuild and investigate.",
+                    H,
+                    std::chrono::duration_cast<std::chrono::seconds>(SN_BRANCH_B_MIN_HEAL_INTERVAL)
+                            .count());
+            shared_chain::clear_diverged_marker(chain_dir);
+            return true;
+        }
+        service_node_list.store();
+        ++m_sn_state_epoch;
+        shared_chain::write_sn_state_epoch(chain_dir, m_sn_state_epoch);
+        m_last_branch_b_heal = now;
+        log::warning(
+                globallogcat,
+                "Shared per-host chain auto-heal Branch B: writer SN-state verifies at height {}; "
+                "re-serialised a fresh SN-state blob and bumped the SN-state epoch to {} so diverged "
+                "readers on this host reload the clean blob.",
+                H,
+                m_sn_state_epoch);
+        shared_chain::clear_diverged_marker(chain_dir);
+        return true;
+    }
+
+    // No marker: a bounded periodic self-audit of the most recent committed Pulse block, to catch
+    // Branch A poison before any reader stumbles onto it. One block only, so it never blocks the idle
+    // loop long enough to stall the lease heartbeat (which would self-fence the writer).
+    const uint64_t h = blockchain.get_current_blockchain_height();
+    if (h >= 2) {
+        const uint64_t tip = h - 1;
+        if (!service_node_list.writer_self_verify_height(tip))
+            log::critical(
+                    globallogcat,
+                    "Shared per-host chain WRITER SN-state self-audit FAILED at tip height {}: the "
+                    "writer's own derived Pulse quorum does not verify the committed block. The "
+                    "persisted shared blob is poisoned (Branch A); run the P0 rebuild. (No reader "
+                    "marker yet.)",
+                    tip);
+    }
+    return true;
+}
+
 bool core::try_promote() {
 #ifdef _WIN32
     return true;  // the shared per-host chain is a Linux-fleet feature
 #else
+    // A reader whose locally-derived Pulse quorum has diverged from on-chain consensus (poisoned
+    // SN-state blob) must never become the writer: promoting would persist its diverged SN-state as
+    // the host-authoritative blob and poison every other reader on the host via the normal
+    // reader-load path. Stay a read-only reader and keep the divergence loud in the logs until the
+    // SN-state is rebuilt clean from the chain.
+    if (service_node_list.sn_state_diverged()) {
+        log::warning(
+                globallogcat,
+                "Shared per-host chain: NOT promoting to writer because this reader's SN-state has "
+                "diverged from consensus (first detected at height {}); a diverged reader must not "
+                "become the writer.",
+                service_node_list.sn_state_diverged_height());
+        return true;
+    }
     // Do not steal the lock while a returning designated writer is reclaiming leadership from a
     // promoted writer: the freed lock must go to the designated writer, not to another reader
     // promoting. The request goes stale within seconds if that writer dies mid-handoff, so normal
@@ -2923,6 +3056,18 @@ bool core::relay_service_node_votes() {
     if (!quorum_votes.empty() && m_quorumnet_state && m_service_node)
         quorumnet_relay_obligation_votes(m_quorumnet_state, quorum_votes);
 
+    // A read-only shared-chain reader ingests no blocks over p2p, so it keeps only a thin set of
+    // p2p peers and frequently has no synchronized peer to flood a checkpoint vote to at relay
+    // time.  Its checkpoint votes then never reach the random obligations-quorum observers that
+    // record checkpoint participation, so it is decommissioned for Missed Checkpoints despite
+    // voting on time.  Readers additionally relay their checkpoint votes over quorumnet (the same
+    // robust transport their obligation votes already use); a recipient re-floods them into p2p so
+    // the observers receive them.  Gated on read-only so normal service nodes and the dedicated
+    // writer are byte-for-byte unchanged (they still relay checkpoints over p2p only, below).
+    if (!p2p_votes.empty() && m_quorumnet_state && m_service_node && blockchain.has_db() &&
+        blockchain.db().is_read_only())
+        quorumnet_relay_checkpoint_votes(m_quorumnet_state, p2p_votes);
+
     if (!p2p_votes.empty()) {
         NOTIFY_NEW_SERVICE_NODE_VOTE::request req{};
         req.votes = std::move(p2p_votes);
@@ -2934,6 +3079,13 @@ bool core::relay_service_node_votes() {
 }
 void core::set_service_node_votes_relayed(const std::vector<service_nodes::quorum_vote_t>& votes) {
     m_quorum_cop.set_votes_relayed(votes);
+}
+void core::reflood_checkpoint_vote(const service_nodes::quorum_vote_t& vote) {
+    NOTIFY_NEW_SERVICE_NODE_VOTE::request req{};
+    req.votes.push_back(vote);
+    cryptonote_connection_context fake_context{};
+    if (auto* protocol = get_protocol())
+        protocol->relay_service_node_votes(req, fake_context);
 }
 
 // Attempts to build a block_complete_entry containing the block and any referenced transactions in
@@ -3610,6 +3762,9 @@ Use "help <command>" to see a command's documentation.
                 snl.store();
                 return true;
             });
+            // Writer-side auto-heal self-audit (P1): pick up a diverged reader's marker (or run a
+            // bounded tip self-audit) and, on a Branch B divergence, re-serialise + bump the epoch.
+            m_sn_writer_selfverify_interval.do_call([this] { return writer_sn_state_self_audit(); });
             // Renew the writer lease and heartbeat the self-fence watchdog. Because this runs on the
             // core idle loop, a stalled main loop stops heartbeating and the watchdog fences the
             // writer; a healthy loop keeps the lease fresh for readers to observe.
@@ -3672,6 +3827,52 @@ Use "help <command>" to see a command's documentation.
                     "and cannot be rewound; exiting so the service restarts and reloads it");
             oxen::log::flush();
             std::_Exit(72);
+        }
+
+        // Writer-side auto-heal (P1), reader half. First poll the SN-state epoch sidecar: when the
+        // writer bumps it after a validated Branch B heal, reload the clean blob so our divergence
+        // clears. Then, if we are (still) diverged, (re-)drop a marker naming the height so the writer
+        // can self-verify and decide the heal branch.
+        //
+        // Re-arm on marker absence, not a one-shot latch: the writer consumes (deletes) the marker on
+        // every path it handles, including the Branch A (poison) and rate-limited paths that do NOT
+        // bump the epoch. A reader that latched a single drop would then never re-signal a fresh
+        // divergence and would stay stuck until a daemon restart. A short throttle keeps a poisoned
+        // (Branch A) host from write/clear thrashing on every idle tick.
+        m_sn_epoch_poll_interval.do_call([this] {
+            auto e = shared_chain::read_sn_state_epoch(m_writer_lock_path.parent_path());
+            if (e && *e > m_loaded_sn_state_epoch) {
+                log::info(
+                        globallogcat,
+                        "Shared per-host chain SN-state epoch bumped {}->{}; reloading blob.",
+                        m_loaded_sn_state_epoch,
+                        *e);
+                service_node_list.reload_from_blob();
+                m_loaded_sn_state_epoch = *e;
+            }
+            return true;
+        });
+        if (service_node_list.sn_state_diverged()) {
+            static constexpr auto SN_DIVERGED_MARKER_MIN_REDROP_INTERVAL = 30s;
+            const auto chain_dir = m_writer_lock_path.parent_path();
+            const auto now = std::chrono::steady_clock::now();
+            const bool marker_pending =
+                    shared_chain::read_diverged_marker(chain_dir).has_value();
+            const bool throttle_elapsed =
+                    m_last_diverged_marker_drop.time_since_epoch().count() == 0 ||
+                    now - m_last_diverged_marker_drop >= SN_DIVERGED_MARKER_MIN_REDROP_INTERVAL;
+            if (!marker_pending && throttle_elapsed) {
+                shared_chain::write_diverged_marker(
+                        chain_dir,
+                        {service_node_list.sn_state_diverged_height(), m_loaded_sn_state_epoch});
+                m_last_diverged_marker_drop = now;
+                log::warning(
+                        globallogcat,
+                        "Shared per-host chain reader dropped an SN-state diverged marker at height "
+                        "{} (epoch {}) for the writer to self-verify.",
+                        service_node_list.sn_state_diverged_height(),
+                        m_loaded_sn_state_epoch);
+            }
         }
 
         // Drive the quorum cop over the reader's newly committed blocks so it generates this node's

@@ -80,6 +80,11 @@ using quorumnet_delete_proc = void(void*& self);
 // Relays votes via quorumnet.
 using quorumnet_relay_obligation_votes_proc =
         void(void* self, const std::vector<service_nodes::quorum_vote_t>& votes);
+// Relays checkpoint votes via quorumnet (read-only shared-chain readers only; see
+// core::relay_service_node_votes).  A recipient re-floods them into p2p so the obligations
+// observers that record checkpoint participation receive them.
+using quorumnet_relay_checkpoint_votes_proc =
+        void(void* self, const std::vector<service_nodes::quorum_vote_t>& votes);
 // Sends a blink tx to the current blink quorum, returns a future that can be used to wait for the
 // result.
 using quorumnet_send_blink_proc =
@@ -97,6 +102,7 @@ extern quorumnet_new_proc* quorumnet_new;
 extern quorumnet_init_proc* quorumnet_init;
 extern quorumnet_delete_proc* quorumnet_delete;
 extern quorumnet_relay_obligation_votes_proc* quorumnet_relay_obligation_votes;
+extern quorumnet_relay_checkpoint_votes_proc* quorumnet_relay_checkpoint_votes;
 extern quorumnet_send_blink_proc* quorumnet_send_blink;
 
 extern quorumnet_pulse_relay_message_to_quorum_proc* quorumnet_pulse_relay_message_to_quorum;
@@ -702,6 +708,12 @@ class core final {
      */
     void set_service_node_votes_relayed(const std::vector<service_nodes::quorum_vote_t>& votes);
 
+    /// Re-injects a single checkpoint vote into the p2p flood.  Used as a bridge by the quorumnet
+    /// checkpoint-vote handler: a read-only reader relays its checkpoint vote to the checkpoint
+    /// quorum over quorumnet (reliable), and a well-connected recipient calls this to flood it into
+    /// p2p so the random obligations observers that record checkpoint participation receive it.
+    void reflood_checkpoint_vote(const service_nodes::quorum_vote_t& vote);
+
     bool has_block_weights(uint64_t height, uint64_t nblocks) const;
 
     /**
@@ -830,6 +842,12 @@ class core final {
      * @return true (so the periodic task keeps scheduling) while still a reader.
      */
     bool try_promote();
+    // Writer-side auto-heal (issue #62 P1): re-verify the writer's own SN-state against consensus
+    // (reader marker height if present, else a bounded tip self-audit) and, on a Branch B divergence
+    // (writer state good, only a reader's loaded blob was wrong), re-serialise a fresh blob and bump
+    // the SN-state epoch so diverged readers reload. Branch A (writer state also bad = poisoned blob)
+    // is logged critical only; P1 does not rebuild. No-op if not the shared-chain writer.
+    bool writer_sn_state_self_audit();
 
     /**
      * @brief re-exec this daemon in writer mode, inheriting the held lock fd. Never returns on
@@ -994,6 +1012,13 @@ class core final {
     /// the writer lock and, on acquiring it, re-execs into writer mode. Only active on a promotable
     /// reader and after the startup grace has elapsed.
     tools::periodic_task m_promote_poll_interval{"shared-chain promote poll", 3s};
+    /// interval at which a shared per-host chain writer re-verifies its own SN-state against
+    /// consensus (reader marker if present, else a bounded tip self-audit) and, on a Branch B
+    /// divergence, re-serialises a fresh blob and bumps the SN-state epoch. Only active on a writer.
+    tools::periodic_task m_sn_writer_selfverify_interval{"sn writer self-verify", 30s};
+    /// interval at which a read-only shared per-host chain reader polls the SN-state epoch sidecar
+    /// and reloads its blob when the writer has bumped it (after a validated heal). Reader-only.
+    tools::periodic_task m_sn_epoch_poll_interval{"sn reader epoch poll", 5s};
     /// interval at which a PROMOTED (failover) shared-chain writer checks for a reclaim request from a
     /// returning designated writer and, on finding a live one, steps down. Only active on a promoted
     /// writer.
@@ -1064,6 +1089,22 @@ class core final {
     // the writer lock and re-execs into writer mode when it can take it. m_promote_lock holds the
     // lock from the winning acquire through the execv (its fd is deliberately not close-on-exec).
     bool m_shared_chain_promote{false};
+    // Writer-side auto-heal (issue #62 P1). The SN-state epoch sidecar (file "sn_state.epoch" in the
+    // chain dir) is a monotonic counter the writer bumps after a validated heal; a reader reloads its
+    // blob when it sees a strictly-higher epoch than the one it loaded. m_loaded = epoch our current
+    // in-memory state corresponds to; m_sn_state_epoch = the writer's counter.
+    uint64_t m_loaded_sn_state_epoch{0};
+    uint64_t m_sn_state_epoch{0};
+    // Steady-clock time of this reader's last diverged-marker drop; zero = never. The reader re-arms
+    // on marker absence (the writer deletes the marker on every path, including the Branch A and
+    // rate-limited paths that do not bump the epoch), throttled by this stamp so a poisoned host does
+    // not thrash. Replaces the old one-shot m_sn_diverged_marker_written latch, which could leave a
+    // reader that re-diverged within the heal window stuck until a daemon restart.
+    std::chrono::steady_clock::time_point m_last_diverged_marker_drop{};
+    // Steady-clock time of the last Branch B heal (re-serialise + epoch bump); zero = never. Used to
+    // rate-limit Branch B so a re-serialised blob that still diverges on reload trips the design
+    // section-8 diagnostic instead of re-healing every self-verify tick.
+    std::chrono::steady_clock::time_point m_last_branch_b_heal{};
     std::unique_ptr<shared_chain::writer_lock> m_promote_lock;
     // True when this writer took leadership over via reader promotion (failover), i.e. init adopted an
     // inherited lock fd rather than acquiring fresh. A promoted writer steps down when a returning
