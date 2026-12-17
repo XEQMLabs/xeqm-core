@@ -4979,17 +4979,19 @@ std::optional<epee::wipeable_string> simple_wallet::on_get_password(const char* 
         return std::nullopt;
     // can't ask for password from a background thread
     if (!m_in_manual_refresh.load(std::memory_order_relaxed)) {
-        crypto::hash tx_pool_checksum = m_wallet->get_long_poll_tx_pool_checksum();
-        if (m_password_asked_on_height != m_wallet->get_blockchain_current_height() ||
-            m_password_asked_on_checksum != tx_pool_checksum) {
-            m_password_asked_on_height = m_wallet->get_blockchain_current_height();
-            m_password_asked_on_checksum = tx_pool_checksum;
-
+        // Print the notice only once per locked period.  It was previously keyed on the
+        // blockchain height, so it reprinted on every new block and could fill the screen
+        // during a long wait.  The one-shot flag is cleared when the user next runs a manual
+        // refresh (below), so a subsequent locked period notifies again.
+        if (!m_password_needed_warned.exchange(true)) {
             message_writer(fmt::terminal_color::red) << "Password needed {}"_format(reason);
             m_cmd_binder.print_prompt();
         }
         return std::nullopt;
     }
+
+    // Manual refresh: we will prompt below, so clear the one-shot notice flag.
+    m_password_needed_warned.store(false);
 
     rdln::suspend_readline pause_readline;
     std::string msg = tr("Enter password ");

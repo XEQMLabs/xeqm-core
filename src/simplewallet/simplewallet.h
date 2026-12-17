@@ -497,8 +497,7 @@ class simple_wallet : public tools::i_wallet2_callback {
     std::atomic<bool> m_in_manual_refresh;
     uint32_t m_current_subaddress_account;
 
-    std::atomic<uint64_t> m_password_asked_on_height;
-    crypto::hash m_password_asked_on_checksum;
+    std::atomic<bool> m_password_needed_warned{false};
     std::thread m_long_poll_thread;
 
     std::atomic<time_t> m_last_activity_time;
