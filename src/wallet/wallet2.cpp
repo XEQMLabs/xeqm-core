@@ -9167,7 +9167,9 @@ wallet2::stake_result wallet2::check_stake_allowed(
 
     if (max_contrib_total == 0) {
         result.status = stake_result_status::service_node_contribution_maxed;
-        result.msg = tr("The service node cannot receive any more Oxen from this wallet");
+        result.msg = tr("The service node cannot receive any more ");
+        result.msg += cryptonote::get_unit();
+        result.msg += tr(" from this wallet");
         return result;
     }
 
@@ -9196,7 +9198,9 @@ wallet2::stake_result wallet2::check_stake_allowed(
             result.msg.reserve(128);
             result.msg = tr("You must contribute at least ");
             result.msg += print_money(min_contrib_total);
-            result.msg += tr(" oxen to become a contributor for this service node.");
+            result.msg += " ";
+            result.msg += cryptonote::get_unit();
+            result.msg += tr(" to become a contributor for this service node.");
             return result;
         }
     }
@@ -9204,7 +9208,9 @@ wallet2::stake_result wallet2::check_stake_allowed(
     if (amount > max_contrib_total) {
         result.msg += tr("You may only contribute up to ");
         result.msg += print_money(max_contrib_total);
-        result.msg += tr(" more oxen to this service node. ");
+        result.msg += tr(" more ");
+        result.msg += cryptonote::get_unit();
+        result.msg += tr(" to this service node. ");
         result.msg += tr("Reducing your stake from ");
         result.msg += print_money(amount);
         result.msg += tr(" to ");
@@ -9609,8 +9615,10 @@ wallet2::request_stake_unlock_result wallet2::can_request_stake_unlock(
                         small_contributor_unlock_blocks) {
                 result.msg.append("You are requesting to unlock a stake of: ");
                 result.msg.append(cryptonote::print_money(contribution["amount"]));
+                result.msg.append(" ");
+                result.msg.append(cryptonote::get_unit());
                 result.msg.append(
-                        " Oxen which is a small contributor stake.\nSmall contributors need to "
+                        " which is a small contributor stake.\nSmall contributors need to "
                         "wait ");
                 result.msg.append(std::to_string(small_contributor_unlock_blocks));
                 result.msg.append(" blocks before being allowed to unlock.");
@@ -9624,8 +9632,10 @@ wallet2::request_stake_unlock_result wallet2::can_request_stake_unlock(
 
             result.msg.append("You are requesting to unlock a stake of: ");
             result.msg.append(cryptonote::print_money(contribution["amount"]));
+            result.msg.append(" ");
+            result.msg.append(cryptonote::get_unit());
             result.msg.append(
-                    " Oxen from the service node network.\nThis will schedule the service node: ");
+                    " from the service node network.\nThis will schedule the service node: ");
             result.msg.append(node_info["service_node_pubkey"]);
             result.msg.append(" for deactivation.");
             if (node_info["contributors"].size() > 1) {
