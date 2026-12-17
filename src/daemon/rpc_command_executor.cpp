@@ -2426,16 +2426,19 @@ bool rpc_command_executor::prepare_registration(bool force_registration) {
                 bool is_operator = state.contributions.empty();
                 std::string prompt;
                 if (is_operator)
-                    prompt = "\n\nEnter the OXEN address of the the Service Node operator\n";
+                    prompt = fmt::format(
+                            "\n\nEnter the {} address of the the Service Node operator\n",
+                            cryptonote::get_unit());
                 else
                     prompt = fmt::format(
                             "\n\nThis service node requires an additional stake of {}.\n\n"
-                            "To add a reserved contribution spot enter the contributor's OXEN "
+                            "To add a reserved contribution spot enter the contributor's {} "
                             "address now.\n"
                             "Leave this blank to leave the remaining stake open to public "
                             "contributors.\n",
                             highlight_money(
-                                    staking_requirement - state.total_reserved_contributions));
+                                    staking_requirement - state.total_reserved_contributions),
+                            cryptonote::get_unit());
                 auto [result, address_str] = input_line_value(prompt, /*back=*/!is_operator);
 
                 if (check_cancel_back(result))
@@ -2450,7 +2453,8 @@ bool rpc_command_executor::prepare_registration(bool force_registration) {
                                  state.contributions.end(),
                                  [a = address_str](auto& b) { return b.first == a; }))
                     tools::fail_msg_writer(
-                            "Invalid OXEN address: you cannot provide the same address twice\n");
+                            "Invalid {} address: you cannot provide the same address twice\n",
+                            cryptonote::get_unit());
                 else {
                     state.contributions.emplace_back(std::move(address_str), 0);
                     next_step(register_step::ask_amount);
@@ -2472,10 +2476,11 @@ bool rpc_command_executor::prepare_registration(bool force_registration) {
                 auto [result, contribution_str] = input_line_value(
                         fmt::format(
                                 "\n\nThe {} must stake between {} and {}.\n\n"
-                                "How much OXEN does {} want to stake?",
+                                "How much {} does {} want to stake?",
                                 is_operator ? "operator" : "next contributor",
                                 highlight_money(min_contribution),
                                 highlight_money(amount_left),
+                                cryptonote::get_unit(),
                                 is_operator
                                         ? "the operator"
                                         : "contributor {}"_format(state.contributions.size() - 1)),
