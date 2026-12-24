@@ -69,6 +69,9 @@ set(BUILD_DOC OFF CACHE BOOL "" FORCE)
 add_subdirectory(bn256 EXCLUDE_FROM_ALL)
 oxen_install_library(bn256)
 
+add_subdirectory(blst-cmake EXCLUDE_FROM_ALL)
+oxen_install_library(blst)
+
 install(
     DIRECTORY boost
     DESTINATION include${OXEN_INSTALL_INCLUDEDIR_SUFFIX}
