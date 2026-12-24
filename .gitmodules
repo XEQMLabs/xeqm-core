@@ -50,3 +50,6 @@
 [submodule "external/tracy"]
 	path = external/tracy
 	url = https://github.com/wolfpld/tracy
+[submodule "external/blst"]
+	path = external/blst
+	url = https://github.com/supranational/blst.git
