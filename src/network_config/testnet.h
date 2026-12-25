@@ -13,6 +13,13 @@ inline constexpr std::array fallback_miner_pubkeys = {
         "fc3f4e927eb61bc9e2edcff069936a96bdb893f74f7c9ec80f8fc52983e349f5"sv,
 };
 
+// (slice 4 / HF23) EXIOM Oracle committee for TESTNET. Empty until a committee is
+// seated on the testnet AttestationGate for the slice-4 stall-recovery soak; an
+// empty committee (N == 0) means only the legacy FALLBACK_MINER_PUBKEYS path is
+// accepted here. Fill it the same way mainnet.h documents, pointing jq at the
+// testnet platform's /v1/oracle/gate/members, in gate_member_index order.
+inline constexpr std::array<std::string_view, 0> committee_bls_pubkeys = {};
+
 inline constexpr network_config config{
         .NETWORK_TYPE = network_type::TESTNET,
         .DEFAULT_CONFIG_SUBDIR = "testnet"sv,
@@ -66,6 +73,9 @@ inline constexpr network_config config{
         .PULSE_MAX_START_ADJUSTMENT = mainnet::config.PULSE_MAX_START_ADJUSTMENT,
         .PULSE_MINER_FALLBACK_ROUNDS = mainnet::config.PULSE_MINER_FALLBACK_ROUNDS,
         .FALLBACK_MINER_PUBKEYS = fallback_miner_pubkeys,
+        .COMMITTEE_BLS_PUBKEYS = committee_bls_pubkeys,
+        .COMMITTEE_N = committee_bls_pubkeys.size(),
+        .COMMITTEE_K = (2 * committee_bls_pubkeys.size() + 2) / 3,  // ceil(2N/3); 0 while empty
         .PULSE_MIN_SERVICE_NODES = 12,  // == pulse quorum size
         .BATCHING_INTERVAL = 20,
         .MIN_BATCH_PAYMENT_AMOUNT = mainnet::config.MIN_BATCH_PAYMENT_AMOUNT,

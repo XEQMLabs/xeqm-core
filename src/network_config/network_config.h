@@ -106,6 +106,18 @@ struct network_config final {
     // HF22: hex public keys (crypto::public_key) whose signature authorizes a fallback signer block.
     // Empty means no fallback signer blocks are accepted once HF22 is active.
     const std::span<const std::string_view> FALLBACK_MINER_PUBKEYS;
+    // (slice 4 / HF23) EXIOM Oracle committee authorized to co-sign a Pulse
+    // stall-recovery block. EIP-2537 uncompressed G2 public keys (256 bytes
+    // each, as hex), pinned from the on-chain AttestationGate at release cut;
+    // see the extraction note above committee_bls_pubkeys in mainnet.h. The
+    // daemon decodes these and checks a committee aggregate with src/bls12381
+    // (committee_verify). COMMITTEE_N is the committee size and COMMITTEE_K =
+    // ceil(2N/3) the aggregate-signature threshold. Empty (N == 0) means this
+    // network has no committee and only the legacy FALLBACK_MINER_PUBKEYS path
+    // is accepted.
+    const std::span<const std::string_view> COMMITTEE_BLS_PUBKEYS;
+    const size_t COMMITTEE_N;
+    const size_t COMMITTEE_K;
     const size_t PULSE_MIN_SERVICE_NODES;
 
     constexpr std::chrono::seconds PULSE_MIN_TARGET_BLOCK_TIME() const {
