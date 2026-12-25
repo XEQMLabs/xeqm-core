@@ -61,6 +61,7 @@ constexpr uint8_t TX_EXTRA_TAG_PADDING = 0x00, TX_EXTRA_TAG_PUBKEY = 0x01, TX_EX
                   TX_EXTRA_TAG_ETHEREUM_NEW_SERVICE_NODE_V2 = 0x7E,
                   TX_EXTRA_TAG_ETHEREUM_SERVICE_NODE_EXIT = 0x7F,
                   TX_EXTRA_TAG_ETHEREUM_SERVICE_NODE_PURGE = 0x80,
+                  TX_EXTRA_TAG_COMMITTEE_FALLBACK = 0x81,
 
                   TX_EXTRA_MYSTERIOUS_MINERGATE_TAG = 0xDE;
 
@@ -580,6 +581,39 @@ struct tx_extra_burn {
     }
 };
 
+// (slice 4 / HF23) EXIOM Oracle committee authorization for a Pulse stall-recovery
+// block. Carries the aggregate BLS signature (G1, EIP-2537 uncompressed, 128 bytes)
+// over the EIP-712 fallback-duty Attestation the committee signed, the set of
+// signers as a bitmap over gate_member_index, and the exact digest bindings the
+// daemon re-derives the Attestation from: the authorized previous tip, recovery
+// height, expiry, duty id, duty timestamp and nonce. A Phase-1 recovery block
+// carries BOTH this tag and the legacy 0xFFFF quorum signature, so a pre-HF23 node
+// ignores this unknown tag and still accepts the block on the legacy rule, while an
+// upgraded node reconstructs the digest (src/oracle_fallback) and checks the
+// aggregate against COMMITTEE_BLS_PUBKEYS with committee_verify (src/bls12381).
+struct tx_extra_committee_fallback {
+    crypto::hash prev_tip;   // authorized previous block id; must equal this block's prev_id
+    uint64_t height;         // recovery block height; must equal prev height + 1
+    uint64_t not_after;      // unix time after which the authorization is expired
+    uint64_t duty_id;        // the gate duty id the committee signed
+    uint64_t timestamp;      // the duty timestamp carried into the Attestation digest
+    crypto::hash nonce;      // the duty nonce (bytes32) carried into the Attestation digest
+    uint64_t signer_bitmap;  // bit i set == committee member at gate_member_index i signed
+    std::string agg_sig;     // aggregate signature, EIP-2537 uncompressed G1 (exactly 128 bytes)
+
+    template <class Archive>
+    void serialize_object(Archive& ar) {
+        field(ar, "prev_tip", prev_tip);
+        field_varint(ar, "height", height);
+        field_varint(ar, "not_after", not_after);
+        field_varint(ar, "duty_id", duty_id);
+        field_varint(ar, "timestamp", timestamp);
+        field(ar, "nonce", nonce);
+        field_varint(ar, "signer_bitmap", signer_bitmap);
+        field(ar, "agg_sig", agg_sig);
+    }
+};
+
 struct tx_extra_oxen_name_system {
     uint8_t version = 0;
     ons::mapping_type type;
@@ -679,6 +713,7 @@ using tx_extra_field = std::variant<
         eth::event::ServiceNodeExit,
         eth::event::StakingRequirementUpdated,
         eth::event::ServiceNodePurge,
+        tx_extra_committee_fallback,
         tx_extra_burn,
         tx_extra_merge_mining_tag,
         tx_extra_mysterious_minergate,
@@ -717,6 +752,8 @@ BINARY_VARIANT_TAG(
 BINARY_VARIANT_TAG(
         cryptonote::tx_extra_tx_key_image_unlock, cryptonote::TX_EXTRA_TAG_TX_KEY_IMAGE_UNLOCK);
 BINARY_VARIANT_TAG(cryptonote::tx_extra_burn, cryptonote::TX_EXTRA_TAG_BURN);
+BINARY_VARIANT_TAG(
+        cryptonote::tx_extra_committee_fallback, cryptonote::TX_EXTRA_TAG_COMMITTEE_FALLBACK);
 BINARY_VARIANT_TAG(
         cryptonote::tx_extra_oxen_name_system, cryptonote::TX_EXTRA_TAG_OXEN_NAME_SYSTEM);
 BINARY_VARIANT_TAG(

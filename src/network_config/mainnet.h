@@ -66,6 +66,18 @@ static_assert(
         }(),
         "each committee key must be an EIP-2537 uncompressed G2 point: 256 bytes = 512 hex chars");
 
+// (slice 4 / HF23) The AttestationGate V5 (EXIOM Oracle) address on RH mainnet
+// (chain 4663), as the EIP-712 verifyingContract: 20 bytes, lowercase hex, no 0x.
+// This is the live, immutable gate the committee above signs under; the daemon
+// binds every fallback attestation digest to it exactly as the sidecar does
+// (sidecar/src/crypto.rs exiom_domain_separator). Reproduce: strip the 0x from the
+// gate address in deployments/rh-mainnet.json and lowercase it.
+inline constexpr std::string_view committee_gate_address =
+        "2e1a26a55cb53ab4ba6d097f9f69de61e1effa84"sv;
+static_assert(
+        committee_gate_address.size() == 40,
+        "gate address must be a 20-byte EVM address = 40 hex chars");
+
 inline constexpr auto TARGET_BLOCK_TIME = 1min;
 inline constexpr network_config config{
         .NETWORK_TYPE = network_type::MAINNET,
@@ -124,6 +136,8 @@ inline constexpr network_config config{
         .COMMITTEE_BLS_PUBKEYS = committee_bls_pubkeys,
         .COMMITTEE_N = committee_bls_pubkeys.size(),
         .COMMITTEE_K = (2 * committee_bls_pubkeys.size() + 2) / 3,  // ceil(2N/3)
+        .COMMITTEE_GATE_ADDRESS = committee_gate_address,
+        .COMMITTEE_GATE_CHAIN_ID = 4663,  // RH mainnet EVM chain id (the gate's own chain)
         .PULSE_MIN_SERVICE_NODES = 12,
         .BATCHING_INTERVAL = 20,
         .MIN_BATCH_PAYMENT_AMOUNT = 100'000'000,        // 0.1 XEQM (COIN = 1e9)

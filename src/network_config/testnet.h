@@ -76,6 +76,10 @@ inline constexpr network_config config{
         .COMMITTEE_BLS_PUBKEYS = committee_bls_pubkeys,
         .COMMITTEE_N = committee_bls_pubkeys.size(),
         .COMMITTEE_K = (2 * committee_bls_pubkeys.size() + 2) / 3,  // ceil(2N/3); 0 while empty
+        // No committee seated on a testnet gate yet (COMMITTEE_N == 0), so the
+        // digest is never reconstructed here; fill both when the soak gate is up.
+        .COMMITTEE_GATE_ADDRESS = ""sv,
+        .COMMITTEE_GATE_CHAIN_ID = 0,
         .PULSE_MIN_SERVICE_NODES = 12,  // == pulse quorum size
         .BATCHING_INTERVAL = 20,
         .MIN_BATCH_PAYMENT_AMOUNT = mainnet::config.MIN_BATCH_PAYMENT_AMOUNT,

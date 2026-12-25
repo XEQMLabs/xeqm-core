@@ -118,6 +118,17 @@ struct network_config final {
     const std::span<const std::string_view> COMMITTEE_BLS_PUBKEYS;
     const size_t COMMITTEE_N;
     const size_t COMMITTEE_K;
+    // (slice 4 / HF23) The on-chain AttestationGate the committee signs under, as
+    // the EIP-712 verifyingContract (20-byte address, lowercase hex, no 0x prefix)
+    // and the EVM chain id of the chain it is deployed on. These bind a fallback
+    // attestation digest to exactly this gate + chain, matching the oracle sidecar
+    // (sidecar/src/crypto.rs exiom_domain_separator) byte-for-byte, so the daemon
+    // reconstructs the same EIP-712 digest the committee signed before checking the
+    // aggregate. Note this is the gate's own chain id, NOT ETHEREUM_CHAIN_ID (the
+    // L2 rewards chain). Empty address / zero chain id on a network with no
+    // committee (COMMITTEE_N == 0), where the digest is never reconstructed.
+    const std::string_view COMMITTEE_GATE_ADDRESS;
+    const uint64_t COMMITTEE_GATE_CHAIN_ID;
     const size_t PULSE_MIN_SERVICE_NODES;
 
     constexpr std::chrono::seconds PULSE_MIN_TARGET_BLOCK_TIME() const {
